@@ -1,0 +1,582 @@
+<script>
+(function () {
+  'use strict';
+
+  // ---------- helpers ----------
+  var $ = function (id) { return document.getElementById(id); };
+  var NF = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+  var fmt = function (n) { return NF.format(Number(n) || 0); };
+  var shortFmt = function (n) {
+    n = Number(n) || 0;
+    if (Math.abs(n) >= 1000) return (Math.round(n / 100) / 10) + 'K';
+    return String(Math.round(n));
+  };
+  var esc = function (s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  };
+  var toEnDigits = function (s) {
+    return String(s || '')
+      .replace(/[٠-٩]/g, function (d) { return d.charCodeAt(0) - 0x0660; })
+      .replace(/[۰-۹]/g, function (d) { return d.charCodeAt(0) - 0x06f0; })
+      .replace(/٫/g, '.').replace(/[,٬\s]/g, '');
+  };
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var isoOf = function (d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
+  var parseIso = function (s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]); };
+  var addDays = function (iso, n) { var d = parseIso(iso); d.setDate(d.getDate() + n); return isoOf(d); };
+  var DAY_FMT = new Intl.DateTimeFormat('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' });
+  var SHORT_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+  var dayLabel = function (iso) {
+    if (iso === state.today) return 'اليوم';
+    if (iso === addDays(state.today, -1)) return 'أمس';
+    return DAY_FMT.format(parseIso(iso));
+  };
+
+  /** google.script.run as a Promise. */
+  function api(fn) {
+    var args = Array.prototype.slice.call(arguments, 1);
+    return new Promise(function (resolve, reject) {
+      var runner = google.script.run.withSuccessHandler(resolve).withFailureHandler(function (err) {
+        reject(new Error((err && err.message) || String(err)));
+      });
+      runner[fn].apply(runner, args);
+    });
+  }
+
+  var toastTimer;
+  function toast(msg, bad) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.className = 'toast' + (bad ? ' bad' : '');
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.hidden = true; }, bad ? 5000 : 2500);
+  }
+
+  // ---------- state ----------
+  var BASKET_KEY = 'fe.basket.v1';
+  var state = {
+    user: '', today: '', settings: {}, categories: [], icons: {}, suggestions: [],
+    selectedCat: '', basket: loadBasket(), todayTotal: 0, todayRows: [],
+    dash: { range: 'month', filter: null, loaded: false },
+    history: { query: '', offset: 0, rows: [], total: 0 }
+  };
+
+  function loadBasket() {
+    try { return JSON.parse(localStorage.getItem(BASKET_KEY)) || []; } catch (e) { return []; }
+  }
+  function saveBasket() {
+    try { localStorage.setItem(BASKET_KEY, JSON.stringify(state.basket)); } catch (e) { /* private mode */ }
+  }
+
+  // ---------- boot ----------
+  api('apiBootstrap').then(function (data) {
+    state.user = data.user;
+    state.today = data.today;
+    state.settings = data.settings;
+    state.categories = data.categories;
+    state.suggestions = data.suggestions;
+    state.todayTotal = data.todayTotal;
+    state.todayRows = data.todayRows;
+    data.categories.forEach(function (c) { state.icons[c.name] = c.icon || '•'; });
+
+    $('appTitle').textContent = data.settings.appTitle || $('appTitle').textContent;
+    $('currencyLabel').textContent = data.settings.currency;
+    $('eCurrency').textContent = data.settings.currency;
+    $('date').value = data.today;
+
+    renderCategoryChips();
+    fillCategorySelects();
+    renderBasket();
+    renderToday();
+
+    $('loading').hidden = true;
+    $('tabbar').hidden = false;
+    $('todayPill').hidden = false;
+    show(location.hash.replace('#', '') || 'add');
+  }).catch(function (err) {
+    $('loading').hidden = true;
+    var f = $('fatal');
+    f.textContent = 'حصلت مشكلة أثناء التحميل:\n' + err.message;
+    f.hidden = false;
+  });
+
+  // ---------- navigation ----------
+  function show(view) {
+    if (['add', 'dash', 'history'].indexOf(view) === -1) view = 'add';
+    ['add', 'dash', 'history'].forEach(function (v) { $('view-' + v).hidden = v !== view; });
+    Array.prototype.forEach.call(document.querySelectorAll('.tabbar button'), function (b) {
+      b.classList.toggle('active', b.dataset.view === view);
+    });
+    try { history.replaceState(null, '', '#' + view); } catch (e) { /* sandboxed iframe */ }
+    window.scrollTo(0, 0);
+    if (view === 'dash' && !state.dash.loaded) setRange(state.dash.range);
+    if (view === 'history' && !state.history.rows.length) loadHistory(true);
+    if (view === 'add') setTimeout(function () { $('amount').focus(); }, 50);
+  }
+  $('tabbar').addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-view]');
+    if (b) show(b.dataset.view);
+  });
+
+  // ---------- add form ----------
+  function renderCategoryChips() {
+    $('categoryChips').innerHTML = state.categories.map(function (c) {
+      return '<button type="button" class="chip" role="radio" aria-checked="false" data-cat="' + esc(c.name) + '">' +
+        esc(c.icon) + ' ' + esc(c.name) + '</button>';
+    }).join('');
+  }
+  function selectCategory(name) {
+    state.selectedCat = name;
+    Array.prototype.forEach.call($('categoryChips').children, function (b) {
+      b.setAttribute('aria-checked', String(b.dataset.cat === name));
+    });
+  }
+  $('categoryChips').addEventListener('click', function (e) {
+    var b = e.target.closest('.chip');
+    if (b) { selectCategory(b.dataset.cat); hideError(); }
+  });
+
+  function fillCategorySelects() {
+    var opts = state.categories.map(function (c) {
+      return '<option value="' + esc(c.name) + '">' + esc(c.icon + ' ' + c.name) + '</option>';
+    }).join('');
+    $('eCategory').innerHTML = opts;
+    $('fCategory').innerHTML = '<option value="">كل الفئات</option>' + opts;
+  }
+
+  // date quick buttons
+  document.querySelector('.date-row').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-day]');
+    if (b) $('date').value = addDays(state.today, Number(b.dataset.day));
+  });
+
+  // description suggestions
+  var sugIndex = -1;
+  function renderSuggestions() {
+    var q = $('desc').value.trim();
+    var list = $('suggestions');
+    if (!q) { list.hidden = true; return; }
+    var ql = q.toLowerCase();
+    var matches = state.suggestions.filter(function (s) {
+      return s.desc.toLowerCase().indexOf(ql) !== -1 && s.desc !== q;
+    }).slice(0, 8);
+    if (!matches.length) { list.hidden = true; return; }
+    sugIndex = -1;
+    list.innerHTML = matches.map(function (s, i) {
+      return '<li data-i="' + i + '"><span>' + esc(s.desc) + '</span><small class="muted">' +
+        esc((state.icons[s.category] || '') + ' ' + s.category) + '</small></li>';
+    }).join('');
+    list._matches = matches;
+    list.hidden = false;
+  }
+  function pickSuggestion(s) {
+    $('desc').value = s.desc;
+    if (s.category && state.icons[s.category] !== undefined) selectCategory(s.category);
+    if (!$('amount').value && s.lastAmount) $('amount').placeholder = fmt(s.lastAmount);
+    $('suggestions').hidden = true;
+  }
+  $('desc').addEventListener('input', renderSuggestions);
+  $('desc').addEventListener('keydown', function (e) {
+    var list = $('suggestions');
+    if (list.hidden) return;
+    var items = list.querySelectorAll('li');
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      sugIndex = (sugIndex + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      Array.prototype.forEach.call(items, function (li, i) { li.classList.toggle('active', i === sugIndex); });
+    } else if (e.key === 'Enter' && sugIndex >= 0) {
+      e.preventDefault();
+      pickSuggestion(list._matches[sugIndex]);
+    } else if (e.key === 'Escape') {
+      list.hidden = true;
+    }
+  });
+  $('suggestions').addEventListener('mousedown', function (e) {
+    var li = e.target.closest('li');
+    if (li) { e.preventDefault(); pickSuggestion($('suggestions')._matches[+li.dataset.i]); }
+  });
+  $('desc').addEventListener('blur', function () { setTimeout(function () { $('suggestions').hidden = true; }, 150); });
+  $('amount').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); $('desc').focus(); }
+  });
+
+  function showError(msg) { var el = $('formError'); el.textContent = msg; el.hidden = false; }
+  function hideError() { $('formError').hidden = true; }
+
+  /** Read the form. Returns an item, null if the form is empty, or throws a message. */
+  function readForm() {
+    var raw = toEnDigits($('amount').value);
+    var desc = $('desc').value.trim();
+    if (!raw && !desc && !state.selectedCat) return null;
+    var amount = Number(raw);
+    if (!raw || !isFinite(amount) || amount <= 0) throw 'اكتب القيمة';
+    if (!state.selectedCat) throw 'اختر الفئة';
+    if (!$('date').value) throw 'اختر التاريخ';
+    return { date: $('date').value, amount: amount, desc: desc, category: state.selectedCat };
+  }
+  function clearForm() {
+    $('amount').value = '';
+    $('amount').placeholder = '0';
+    $('desc').value = '';
+    selectCategory('');
+    hideError();
+  }
+
+  $('addMoreBtn').addEventListener('click', function () {
+    var item;
+    try { item = readForm(); } catch (msg) { showError(msg); return; }
+    if (!item) { showError('اكتب القيمة واختر الفئة'); return; }
+    state.basket.push(item);
+    saveBasket();
+    renderBasket();
+    clearForm();
+    $('amount').focus();
+  });
+
+  $('addForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var item;
+    try { item = readForm(); } catch (msg) { showError(msg); return; }
+    var items = state.basket.slice();
+    if (item) items.push(item);
+    if (!items.length) { showError('اكتب القيمة واختر الفئة'); return; }
+    var btn = $('saveBtn');
+    btn.disabled = true;
+    btn.textContent = 'جاري الحفظ…';
+    api('apiAddExpenses', items).then(function (res) {
+      toast('✅ تم حفظ ' + res.saved + (res.saved === 1 ? ' بند' : ' بنود') + ' (' + fmt(res.total) + ' ' + state.settings.currency + ')');
+      items.forEach(function (it) {
+        rememberSuggestion(it);
+        if (it.date === state.today) {
+          state.todayTotal += it.amount;
+          state.todayRows.unshift(it);
+        }
+      });
+      state.basket = [];
+      saveBasket();
+      clearForm();
+      renderBasket();
+      renderToday();
+      state.dash.loaded = false;
+      state.history.rows = [];
+    }).catch(function (err) {
+      // Keep everything so nothing typed is lost.
+      if (item) { state.basket.push(item); saveBasket(); renderBasket(); clearForm(); }
+      showError(err.message);
+      toast('لم يتم الحفظ. البنود محفوظة على الجهاز، جرّب تاني.', true);
+    }).then(function () {
+      btn.disabled = false;
+      renderBasket();
+    });
+  });
+
+  function rememberSuggestion(it) {
+    if (!it.desc) return;
+    var found = state.suggestions.filter(function (s) { return s.desc === it.desc; })[0];
+    if (found) { found.count++; found.category = it.category; found.lastAmount = it.amount; }
+    else state.suggestions.unshift({ desc: it.desc, category: it.category, count: 1, lastAmount: it.amount });
+  }
+
+  var catName = function (c) { return c || 'بدون فئة'; };
+
+  function rowHtml(r, extra) {
+    return '<span class="ico">' + esc(state.icons[r.category] || '•') + '</span>' +
+      '<span class="main"><b>' + esc(r.desc || catName(r.category)) + '</b><small>' + esc(catName(r.category)) +
+      (extra ? ' · ' + extra : '') + '</small></span>' +
+      '<span class="amt">' + fmt(r.amount) + '</span>';
+  }
+
+  function renderBasket() {
+    var b = state.basket;
+    $('basketCard').hidden = !b.length;
+    var total = b.reduce(function (s, r) { return s + r.amount; }, 0);
+    $('basketTotal').textContent = fmt(total) + ' ' + (state.settings.currency || '');
+    $('basketList').innerHTML = b.map(function (r, i) {
+      return '<li>' + rowHtml(r, r.date === state.today ? '' : esc(dayLabel(r.date))) + '</li>';
+    }).join('');
+    Array.prototype.forEach.call($('basketList').children, function (li, i) {
+      var x = document.createElement('button');
+      x.type = 'button'; x.className = 'x'; x.setAttribute('aria-label', 'حذف'); x.textContent = '×';
+      x.addEventListener('click', function () { state.basket.splice(i, 1); saveBasket(); renderBasket(); });
+      li.style.gridTemplateColumns = 'auto 1fr auto auto';
+      li.appendChild(x);
+    });
+    var btn = $('saveBtn');
+    if (!btn.disabled) btn.textContent = b.length ? 'حفظ الكل (' + (b.length) + '+)' : 'حفظ';
+  }
+
+  function targetClass(value) {
+    var min = state.settings.targetMin, max = state.settings.targetMax;
+    if (!max) return '';
+    if (value > max) return 'over';
+    if (value >= min) return 'warn';
+    return 'ok';
+  }
+
+  function renderToday() {
+    var total = state.todayTotal;
+    var max = state.settings.targetMax;
+    var cls = targetClass(total);
+    $('todayTotal').textContent = fmt(total);
+    $('todayPill').className = 'today-pill ' + (cls === 'over' ? 'over' : cls === 'ok' ? 'ok' : '');
+    $('todayTarget').textContent = max ? 'المستهدف ' + fmt(state.settings.targetMin) + ' – ' + fmt(max) : '';
+    var bar = $('todayBar');
+    bar.style.width = max ? Math.min(100, total / max * 100) + '%' : '0';
+    bar.className = 'bar ' + (cls === 'ok' ? '' : cls);
+    $('todayList').innerHTML = state.todayRows.length
+      ? state.todayRows.map(function (r) { return '<li>' + rowHtml(r) + '</li>'; }).join('')
+      : '<li class="muted" style="display:block">لسه مفيش مصروفات النهارده</li>';
+  }
+
+  // ---------- dashboard ----------
+  function rangeFor(key) {
+    var t = parseIso(state.today);
+    switch (key) {
+      case 'month': return { from: isoOf(new Date(t.getFullYear(), t.getMonth(), 1)), to: state.today };
+      case 'last30': return { from: addDays(state.today, -29), to: state.today };
+      case 'prevMonth': return {
+        from: isoOf(new Date(t.getFullYear(), t.getMonth() - 1, 1)),
+        to: isoOf(new Date(t.getFullYear(), t.getMonth(), 0))
+      };
+      case 'year': return { from: t.getFullYear() + '-01-01', to: state.today };
+      default: return { from: '', to: '' };
+    }
+  }
+  function setRange(key) {
+    state.dash.range = key;
+    Array.prototype.forEach.call(document.querySelectorAll('#rangeChips .chip'), function (b) {
+      b.classList.toggle('active', b.dataset.range === key);
+    });
+    var r = rangeFor(key);
+    $('fFrom').value = r.from;
+    $('fTo').value = r.to;
+    loadDashboard();
+  }
+  $('rangeChips').addEventListener('click', function (e) {
+    var b = e.target.closest('[data-range]');
+    if (b) setRange(b.dataset.range);
+  });
+  $('applyFilters').addEventListener('click', function () {
+    state.dash.range = 'custom';
+    Array.prototype.forEach.call(document.querySelectorAll('#rangeChips .chip'), function (b) { b.classList.remove('active'); });
+    loadDashboard();
+  });
+  $('resetFilters').addEventListener('click', function () {
+    $('fCategory').value = ''; $('fMin').value = ''; $('fMax').value = '';
+    setRange('month');
+  });
+
+  function currentFilter() {
+    var f = { from: $('fFrom').value, to: $('fTo').value };
+    if ($('fCategory').value) f.category = [$('fCategory').value];
+    var min = toEnDigits($('fMin').value), max = toEnDigits($('fMax').value);
+    if (min) f.minAmount = Number(min);
+    if (max) f.maxAmount = Number(max);
+    return f;
+  }
+
+  function loadDashboard() {
+    var f = currentFilter();
+    state.dash.filter = f;
+    $('kTotal').textContent = $('kDays').textContent = $('kAvg').textContent = '…';
+    api('apiDashboard', f).then(function (d) {
+      state.dash.loaded = true;
+      $('kTotal').textContent = fmt(d.total);
+      $('kDays').textContent = fmt(d.days);
+      $('kAvg').textContent = fmt(d.dailyAvg);
+      $('kAvg').className = targetClass(d.dailyAvg) === 'over' ? 'over' : targetClass(d.dailyAvg) === 'ok' ? 'ok' : '';
+      renderCatChart(d.byCategory);
+      renderDateChart(d.byDate, d.dailyAvg);
+      $('tableCount').textContent = d.count > d.rows.length ? ('أحدث ' + d.rows.length + ' من ' + fmt(d.count)) : fmt(d.count) + ' بند';
+      state.dash.rows = d.rows;
+      renderDashRows(20);
+    }).catch(function (err) { toast(err.message, true); });
+  }
+
+  function renderDashRows(n) {
+    var rows = state.dash.rows || [];
+    $('dashRows').innerHTML = rows.length
+      ? rows.slice(0, n).map(function (r) { return '<li>' + rowHtml(r, esc(dayLabel(r.date))) + '</li>'; }).join('')
+      : '<li class="muted" style="display:block">لا توجد مصروفات في الفترة دي</li>';
+    $('dashMore').hidden = rows.length <= n;
+  }
+  $('dashMore').addEventListener('click', function () { renderDashRows(100); });
+
+  function renderCatChart(list) {
+    var max = list.reduce(function (m, c) { return Math.max(m, c.total); }, 0) || 1;
+    var active = $('fCategory').value;
+    $('catChart').innerHTML = list.length ? list.map(function (c) {
+      return '<div class="hbar' + (c.category === active ? ' active' : '') + '" data-cat="' + esc(c.category) + '">' +
+        '<span class="lbl">' + esc((state.icons[c.category] || '') + ' ' + catName(c.category)) + '</span>' +
+        '<span class="track"><span class="fill" style="display:block;width:' + (c.total / max * 100).toFixed(1) + '%"></span>' +
+        '<span class="val">' + fmt(c.total) + '</span></span></div>';
+    }).join('') : '<p class="muted">لا توجد بيانات</p>';
+  }
+  $('catChart').addEventListener('click', function (e) {
+    var b = e.target.closest('.hbar');
+    if (!b) return;
+    $('fCategory').value = $('fCategory').value === b.dataset.cat ? '' : b.dataset.cat;
+    loadDashboard();
+  });
+
+  /** Simple responsive SVG line chart with target band and average line. */
+  function renderDateChart(points, avg) {
+    var el = $('dateChart');
+    if (!points.length) { el.innerHTML = '<p class="muted">لا توجد بيانات</p>'; $('dateLegend').innerHTML = ''; return; }
+    var W = 600, H = 240, L = 40, R = 10, T = 20, B = 28;
+    var tMin = state.settings.targetMin, tMax = state.settings.targetMax;
+    var maxV = Math.max.apply(null, points.map(function (p) { return p.total; }).concat([avg, tMax || 0, 1]));
+    maxV = niceMax(maxV);
+    var n = points.length;
+    var x = function (i) { return n === 1 ? (L + (W - L - R) / 2) : L + i * (W - L - R) / (n - 1); };
+    var y = function (v) { return T + (H - T - B) * (1 - v / maxV); };
+    var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="المصروفات بالتاريخ" direction="ltr">';
+    // grid
+    for (var g = 0; g <= 4; g++) {
+      var gv = maxV * g / 4, gy = y(gv);
+      s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + gy + '" y2="' + gy + '" stroke="#3e434a" stroke-width="1"/>';
+      s += '<text x="' + (L - 6) + '" y="' + (gy + 3) + '" text-anchor="end">' + shortFmt(gv) + '</text>';
+    }
+    // target band
+    if (tMax) {
+      s += '<rect x="' + L + '" width="' + (W - L - R) + '" y="' + y(tMax) + '" height="' + Math.max(1, y(tMin) - y(tMax)) +
+        '" fill="#22c55e" opacity=".15"/>';
+    }
+    // avg line
+    if (avg) s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(avg) + '" y2="' + y(avg) + '" stroke="#f59e0b" stroke-dasharray="6 4" stroke-width="1.5"/>';
+    // area + line
+    var path = points.map(function (p, i) { return (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p.total).toFixed(1); }).join(' ');
+    s += '<path d="' + path + ' L' + x(n - 1).toFixed(1) + ' ' + y(0) + ' L' + x(0).toFixed(1) + ' ' + y(0) + ' Z" fill="#14b8a6" opacity=".15"/>';
+    s += '<path d="' + path + '" fill="none" stroke="#14b8a6" stroke-width="2" stroke-linejoin="round"/>';
+    // points + labels (labels only when it stays readable)
+    var showLabels = n <= 40;
+    var step = Math.max(1, Math.ceil(n / 8));
+    points.forEach(function (p, i) {
+      if (n <= 62) s += '<circle cx="' + x(i) + '" cy="' + y(p.total) + '" r="2.5" fill="#14b8a6"><title>' + p.date + ': ' + fmt(p.total) + '</title></circle>';
+      if (showLabels && p.total > 0 && (p.total >= maxV * 0.15 || n <= 15)) {
+        s += '<text x="' + x(i) + '" y="' + (y(p.total) - 6) + '" text-anchor="middle" style="fill:#cfe">' + shortFmt(p.total) + '</text>';
+      }
+      if (i % step === 0) s += '<text x="' + x(i) + '" y="' + (H - 8) + '" text-anchor="middle">' + SHORT_DAY.format(parseIso(p.date)) + '</text>';
+    });
+    s += '</svg>';
+    el.innerHTML = s;
+    $('dateLegend').innerHTML =
+      '<span><i style="background:#14b8a6"></i>المصروف اليومي</span>' +
+      '<span><i style="background:#f59e0b"></i>المتوسط اليومي (' + fmt(avg) + ')</span>' +
+      (tMax ? '<span><i style="background:#22c55e;opacity:.5"></i>المستهدف (' + fmt(tMin) + ' – ' + fmt(tMax) + ')</span>' : '');
+  }
+  function niceMax(v) {
+    var p = Math.pow(10, Math.floor(Math.log10(v)));
+    var m = v / p;
+    var steps = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+    for (var i = 0; i < steps.length; i++) if (m <= steps[i]) return steps[i] * p;
+    return 10 * p;
+  }
+
+  // ---------- history ----------
+  var hTimer;
+  $('hQuery').addEventListener('input', function () {
+    clearTimeout(hTimer);
+    hTimer = setTimeout(function () { state.history.query = $('hQuery').value.trim(); loadHistory(true); }, 300);
+  });
+  $('moreBtn').addEventListener('click', function () { loadHistory(false); });
+
+  function loadHistory(reset) {
+    var h = state.history;
+    if (reset) { h.offset = 0; h.rows = []; }
+    $('moreBtn').disabled = true;
+    api('apiHistory', { query: h.query, offset: h.offset, limit: 50 }).then(function (res) {
+      h.rows = h.rows.concat(res.rows);
+      h.total = res.total;
+      h.offset = h.rows.length;
+      renderHistory();
+    }).catch(function (err) { toast(err.message, true); })
+      .then(function () { $('moreBtn').disabled = false; });
+  }
+
+  function renderHistory() {
+    var h = state.history;
+    var html = '', day = null, group = [];
+    var flush = function () {
+      if (!group.length) return;
+      var sum = group.reduce(function (s, r) { return s + r.amount; }, 0);
+      html += '<div class="day-head"><span>' + esc(dayLabel(day)) + '</span><span>' + fmt(sum) + '</span></div>' +
+        '<div class="card"><ul class="rows">' + group.map(function (r) {
+          return '<li class="tap" data-row="' + r.row + '">' + rowHtml(r, r.by ? esc(r.by.split('@')[0]) : '') + '</li>';
+        }).join('') + '</ul></div>';
+      group = [];
+    };
+    h.rows.forEach(function (r) {
+      if (r.date !== day) { flush(); day = r.date; }
+      group.push(r);
+    });
+    flush();
+    $('historyList').innerHTML = html || '<div class="card muted">لا توجد نتائج</div>';
+    $('moreBtn').hidden = h.rows.length >= h.total;
+  }
+
+  // ---------- edit dialog ----------
+  var editing = null;
+  $('historyList').addEventListener('click', function (e) {
+    var li = e.target.closest('li[data-row]');
+    if (!li) return;
+    var row = Number(li.dataset.row);
+    editing = state.history.rows.filter(function (r) { return r.row === row; })[0];
+    if (!editing) return;
+    $('eAmount').value = editing.amount;
+    $('eDesc').value = editing.desc;
+    $('eDate').value = editing.date;
+    if (!state.icons.hasOwnProperty(editing.category)) {
+      var o = document.createElement('option'); o.value = o.textContent = editing.category; $('eCategory').appendChild(o);
+    }
+    $('eCategory').value = editing.category;
+    $('eBy').textContent = editing.by ? 'أضافه: ' + editing.by : '';
+    $('eError').hidden = true;
+    $('editDialog').showModal();
+  });
+  $('eCancel').addEventListener('click', function () { $('editDialog').close(); });
+
+  function afterChange(msg) {
+    $('editDialog').close();
+    toast(msg);
+    state.dash.loaded = false;
+    loadHistory(true);
+    api('apiBootstrap').then(function (d) { state.todayTotal = d.todayTotal; state.todayRows = d.todayRows; renderToday(); });
+  }
+  function editFail(err) {
+    $('eError').textContent = err.message;
+    $('eError').hidden = false;
+  }
+  function originalOf(r) { return { date: r.date, amount: r.amount, desc: r.desc, category: r.category }; }
+
+  $('eSave').addEventListener('click', function () {
+    var updated = { date: $('eDate').value, amount: toEnDigits($('eAmount').value), desc: $('eDesc').value, category: $('eCategory').value };
+    this.disabled = true;
+    var btn = this;
+    api('apiUpdateExpense', editing.row, originalOf(editing), updated)
+      .then(function () { afterChange('✅ تم التعديل'); })
+      .catch(editFail)
+      .then(function () { btn.disabled = false; });
+  });
+  var deleteArmed = false;
+  $('eDelete').addEventListener('click', function () {
+    var btn = this;
+    // Two taps to delete, instead of a browser confirm() dialog.
+    if (!deleteArmed) {
+      deleteArmed = true;
+      btn.textContent = 'متأكد؟ اضغط تاني';
+      setTimeout(function () { deleteArmed = false; btn.textContent = 'حذف'; }, 3000);
+      return;
+    }
+    deleteArmed = false;
+    btn.disabled = true;
+    api('apiDeleteExpense', editing.row, originalOf(editing))
+      .then(function () { afterChange('🗑️ تم الحذف'); })
+      .catch(editFail)
+      .then(function () { btn.disabled = false; btn.textContent = 'حذف'; });
+  });
+})();
+</script>

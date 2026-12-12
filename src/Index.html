@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+  <head>
+    <base target="_top">
+    <meta charset="utf-8">
+    <meta name="theme-color" content="#1f2124">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
+    <?!= include('Styles') ?>
+  </head>
+  <body>
+    <header class="topbar">
+      <h1 id="appTitle"><?= appTitle ?></h1>
+      <div class="today-pill" id="todayPill" hidden>
+        <span>اليوم</span>
+        <strong id="todayTotal">0</strong>
+      </div>
+    </header>
+
+    <main>
+      <div id="loading" class="loading"><div class="spinner"></div><p>جاري التحميل…</p></div>
+      <div id="fatal" class="card error" hidden></div>
+
+      <!-- ADD -->
+      <section id="view-add" class="view" hidden>
+        <form id="addForm" class="card add-card" autocomplete="off" novalidate>
+          <label class="amount-field">
+            <span class="sr">القيمة</span>
+            <input id="amount" name="amount" inputmode="decimal" enterkeyhint="next" placeholder="0" aria-label="القيمة">
+            <span class="currency" id="currencyLabel"></span>
+          </label>
+
+          <div class="chips" id="categoryChips" role="radiogroup" aria-label="الفئة"></div>
+
+          <div class="desc-wrap">
+            <input id="desc" name="desc" placeholder="الوصف (مثلاً: فلافل، أوبر للشغل)" enterkeyhint="done" aria-label="الوصف">
+            <ul id="suggestions" class="suggestions" hidden></ul>
+          </div>
+
+          <div class="date-row">
+            <button type="button" class="chip small" data-day="0">اليوم</button>
+            <button type="button" class="chip small" data-day="-1">أمس</button>
+            <input type="date" id="date" name="date" aria-label="التاريخ">
+          </div>
+
+          <p class="form-error" id="formError" hidden></p>
+
+          <div class="actions">
+            <button type="button" class="btn ghost" id="addMoreBtn">➕ بند آخر</button>
+            <button type="submit" class="btn primary" id="saveBtn">حفظ</button>
+          </div>
+        </form>
+
+        <div class="card" id="basketCard" hidden>
+          <div class="card-head">
+            <h2>بنود لم تُحفظ بعد</h2>
+            <span class="muted" id="basketTotal"></span>
+          </div>
+          <ul class="rows" id="basketList"></ul>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>مصروفات اليوم</h2>
+            <span class="target-note" id="todayTarget"></span>
+          </div>
+          <div class="progress"><div class="bar" id="todayBar"></div></div>
+          <ul class="rows" id="todayList"></ul>
+        </div>
+      </section>
+
+      <!-- DASHBOARD -->
+      <section id="view-dash" class="view" hidden>
+        <div class="card filters">
+          <div class="chips scroll" id="rangeChips">
+            <button type="button" class="chip" data-range="month">الشهر ده</button>
+            <button type="button" class="chip" data-range="last30">آخر 30 يوم</button>
+            <button type="button" class="chip" data-range="prevMonth">الشهر اللي فات</button>
+            <button type="button" class="chip" data-range="year">السنة دي</button>
+            <button type="button" class="chip" data-range="all">الكل</button>
+          </div>
+          <details>
+            <summary>فلاتر إضافية</summary>
+            <div class="grid2">
+              <label>من <input type="date" id="fFrom"></label>
+              <label>إلى <input type="date" id="fTo"></label>
+              <label>الفئة
+                <select id="fCategory"><option value="">كل الفئات</option></select>
+              </label>
+              <span></span>
+              <label>أقل قيمة <input id="fMin" inputmode="decimal"></label>
+              <label>أعلى قيمة <input id="fMax" inputmode="decimal"></label>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn ghost" id="resetFilters">إعادة ضبط</button>
+              <button type="button" class="btn primary" id="applyFilters">تطبيق</button>
+            </div>
+          </details>
+        </div>
+
+        <div class="kpis">
+          <div class="kpi card"><span>الإجمالي</span><strong id="kTotal">–</strong></div>
+          <div class="kpi card"><span>عدد الأيام</span><strong id="kDays">–</strong></div>
+          <div class="kpi card"><span>المتوسط اليومي</span><strong id="kAvg">–</strong></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>المصروفات بالفئة</h2><span class="muted">اضغط على فئة للتصفية</span></div>
+          <div id="catChart" class="hbars"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>المصروفات بالتاريخ</h2></div>
+          <div id="dateChart" class="linechart"></div>
+          <div class="legend" id="dateLegend"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>جدول المصروفات</h2><span class="muted" id="tableCount"></span></div>
+          <ul class="rows" id="dashRows"></ul>
+          <button type="button" class="btn ghost wide" id="dashMore" hidden>عرض المزيد</button>
+        </div>
+      </section>
+
+      <!-- HISTORY -->
+      <section id="view-history" class="view" hidden>
+        <div class="card">
+          <input type="search" id="hQuery" placeholder="ابحث في الوصف أو الفئة…" aria-label="بحث">
+        </div>
+        <div id="historyList"></div>
+        <button type="button" class="btn ghost wide" id="moreBtn" hidden>عرض المزيد</button>
+      </section>
+    </main>
+
+    <nav class="tabbar" id="tabbar" hidden>
+      <button type="button" data-view="add" class="active"><span>➕</span>إضافة</button>
+      <button type="button" data-view="dash"><span>📊</span>التقارير</button>
+      <button type="button" data-view="history"><span>🗂️</span>السجل</button>
+    </nav>
+
+    <dialog id="editDialog">
+      <form method="dialog" id="editForm" class="add-card">
+        <h2>تعديل بند</h2>
+        <label class="amount-field small">
+          <input id="eAmount" inputmode="decimal" aria-label="القيمة">
+          <span class="currency" id="eCurrency"></span>
+        </label>
+        <select id="eCategory" aria-label="الفئة"></select>
+        <input id="eDesc" placeholder="الوصف" aria-label="الوصف">
+        <input type="date" id="eDate" aria-label="التاريخ">
+        <p class="muted" id="eBy"></p>
+        <p class="form-error" id="eError" hidden></p>
+        <div class="actions">
+          <button type="button" class="btn danger" id="eDelete">حذف</button>
+          <button type="button" class="btn ghost" id="eCancel">إلغاء</button>
+          <button type="button" class="btn primary" id="eSave">حفظ</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <?!= include('App') ?>
+  </body>
+</html>
