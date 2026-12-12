@@ -1,0 +1,16 @@
+{
+  "name": "family-expenses-gas",
+  "version": "1.0.0",
+  "description": "Mobile-first family expenses web app on Google Sheets + Apps Script. Zero cost.",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "push": "clasp push",
+    "deploy": "clasp push && clasp deploy",
+    "open": "clasp open"
+  },
+  "devDependencies": {
+    "@google/clasp": "^2.4.2"
+  }
+}
